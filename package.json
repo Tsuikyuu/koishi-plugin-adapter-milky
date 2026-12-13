@@ -21,13 +21,18 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/idranme/koishi-plugin-adapter-milky.git"
+    "url": "git+https://github.com/Tsuikyuu/koishi-plugin-adapter-milky.git"
   },
   "peerDependencies": {
     "koishi": "^4.18.11"
   },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
   "dependencies": {
     "cosmokit": "^1.8.1",
+    "qface": "^1.4.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
