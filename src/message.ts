@@ -113,9 +113,24 @@ export class MilkyMessageEncoder<C extends Context = Context> extends MessageEnc
         type: 'image',
         data: {
           uri,
-          sub_type: 'normal'
+          sub_type: attrs.subType === 'sticker' ? 'sticker' : 'normal',
+          ...(typeof attrs.summary === 'string' && attrs.summary !== '' ? { summary: attrs.summary } : {})
         }
       })
+    } else if (type === 'face') {
+      const id = attrs.id === undefined || attrs.id === null ? '' : String(attrs.id)
+      if ((attrs.platform && attrs.platform !== this.bot.platform) || !id) {
+        // 其他平台的表情或缺少 ID 时，退回渲染其兜底子元素
+        await this.render(children)
+      } else {
+        this.segments.push({
+          type: 'face',
+          data: {
+            face_id: id,
+            is_large: attrs.large === true || attrs.large === '' || attrs.large === 'true'
+          }
+        })
+      }
     } else if (type === 'audio') {
       await this.flush()
       let uri = attrs.src ?? attrs.url
