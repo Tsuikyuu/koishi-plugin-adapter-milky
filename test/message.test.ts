@@ -1,7 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { h } from 'koishi'
-import * as qface from 'qface'
 import { decodeMessage, decodeMessageId } from '../src/utils'
 import { MilkyMessageEncoder } from '../src/message'
 import type { IncomingMessage, IncomingSegment, OutgoingSegment } from '../src/generated/schema'
@@ -47,7 +46,7 @@ test('decodes face segment into <face> with qface name and fallback image', asyn
   assert.match(message.content!, /<face id="179" name="doge" platform="milky">/)
 })
 
-test('uses qface QQNT supplement for newer faces when available', { skip: !qface.get('514') && 'qface without QQNT supplement' }, async () => {
+test('uses built-in QQNT face table for newer faces', async () => {
   const { bot } = createBot()
   const message = await decodeMessage(bot, groupMessage([
     { type: 'face', data: { face_id: '514', is_large: false } },

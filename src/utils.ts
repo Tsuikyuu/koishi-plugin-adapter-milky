@@ -2,7 +2,7 @@ import { Context, Dict, Universal, h } from 'koishi'
 import { MilkyBot } from './bot'
 import { Event, FriendEntity, GetLoginInfoOutput, GetUserProfileOutput, GroupEntity, GroupMemberEntity, IncomingMessage, IncomingReplySegmentData, IncomingSegment } from './generated/schema'
 import { isNonNullable } from 'cosmokit'
-import * as qface from 'qface'
+import { getFaceName, getFaceUrl } from './qface'
 
 export function decodeGroupChannel(group: GroupEntity): Universal.Channel {
   return {
@@ -81,16 +81,16 @@ export function decodeGuildChannelId(data: { message_scene: 'friend' | 'group' |
 
 /**
  * 将 QQ 系统表情解码为 Satori 标准 `<face>` 元素。
- * 若 qface 词表收录该 ID，则补充 `name` 与兜底 `<img>` 子元素，便于不识别 `<face>` 的下游降级显示。
+ * 若内置 QFace 词表收录该 ID，则补充 `name` 与兜底 `<img>` 子元素，便于不识别 `<face>` 的下游降级显示。
  */
 export function decodeFace(id: string, platform: string, isLarge = false) {
   // 属性顺序与 adapter-onebot 保持一致：id、name、platform
   const attrs: Dict = { id }
-  const name = qface.get(id)?.QDes?.replace(/^\//, '')
+  const name = getFaceName(id)
   if (name) attrs.name = name
   attrs.platform = platform
   if (isLarge) attrs.large = true
-  const url = qface.getUrl(id)
+  const url = getFaceUrl(id)
   return h('face', attrs, url ? [h.image(url)] : [])
 }
 

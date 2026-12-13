@@ -24,7 +24,13 @@
     "url": "git+https://github.com/Tsuikyuu/koishi-plugin-adapter-milky.git"
   },
   "peerDependencies": {
+    "@koishijs/plugin-console": "^5.30.0",
     "koishi": "^4.18.11"
+  },
+  "peerDependenciesMeta": {
+    "@koishijs/plugin-console": {
+      "optional": true
+    }
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -32,14 +38,19 @@
   },
   "dependencies": {
     "cosmokit": "^1.8.1",
-    "qface": "^1.4.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@koishijs/client": "^5.30.0",
+    "@koishijs/console": "^5.30.0",
+    "@koishijs/plugin-console": "^5.30.0",
     "milkygen": "^0.3.3"
   },
   "koishi": {
     "browser": true,
+    "public": [
+      "dist"
+    ],
     "description": {
       "zh": "Milky 协议适配器",
       "en": "Milky Protocol Adapter"
@@ -47,6 +58,9 @@
     "service": {
       "implements": [
         "adapter"
+      ],
+      "optional": [
+        "console"
       ]
     }
   }

@@ -1,6 +1,8 @@
 import { Bot, Context, Schema, HTTP, Dict, Universal } from 'koishi'
 import { WsClient } from './ws'
 import { MilkyMessageEncoder } from './message'
+import { MilkyQFaceConsole, resolveQFacePersistPath } from './console'
+import { loadPersistedQFace, syncQFaceFromSource } from './qface'
 import { decodeFriend, decodeGroupChannel, decodeGuild, decodeGuildMember, decodeLoginUser, decodeMessage, decodeMessageId, decodePrivateChannel, decodeUser, encodeMessageIdByScene, filterNullable, getSceneAndPeerId } from './utils'
 import { Internal } from './internal'
 import { Direction, Order } from '@satorijs/protocol'
@@ -30,7 +32,21 @@ export class MilkyBot<C extends Context = Context> extends Bot<C, MilkyBot.Confi
       headers
     })
     this.internal = new Internal(this.http)
+    loadPersistedQFace(resolveQFacePersistPath(ctx.baseDir)).catch((err) => {
+      this.logger.warn('加载本地缓存表情词表失败: %s', err instanceof Error ? err.message : String(err))
+    })
+    ctx.plugin(MilkyQFaceConsole)
     ctx.plugin(WsClient, this)
+  }
+
+  async syncQFace(options?: { refresh?: boolean }) {
+    return syncQFaceFromSource({
+      url: this.config.qfaceSyncUrl,
+      fallbackEndpoint: this.config.endpoint,
+      token: this.config.token,
+      refresh: options?.refresh ?? true,
+      persistPath: resolveQFacePersistPath(this.ctx.baseDir),
+    })
   }
 
   async getChannel(channelId: string, guildId?: string) {
@@ -202,6 +218,7 @@ export class MilkyBot<C extends Context = Context> extends Bot<C, MilkyBot.Confi
 export namespace MilkyBot {
   export interface Config extends HTTP.Config, WsClient.Options {
     token?: string
+    qfaceSyncUrl?: string
   }
 
   export const Config: Schema<Config> = Schema.intersect([
@@ -209,6 +226,11 @@ export namespace MilkyBot {
       token: Schema.string().description('API 访问令牌。').role('secret')
     }),
     HTTP.createConfig('http://127.0.0.1:3000'),
-    WsClient.Options
+    WsClient.Options,
+    Schema.object({
+      qfaceSyncUrl: Schema.string()
+        .role('link')
+        .description('系统表情词表拉取地址。')
+    }).description('表情设置')
   ])
 }
