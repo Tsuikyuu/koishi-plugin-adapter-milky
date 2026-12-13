@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { h } from 'koishi'
+import * as qface from 'qface'
 import { decodeMessage, decodeMessageId } from '../src/utils'
 import { MilkyMessageEncoder } from '../src/message'
 import type { IncomingMessage, IncomingSegment, OutgoingSegment } from '../src/generated/schema'
@@ -44,6 +45,16 @@ test('decodes face segment into <face> with qface name and fallback image', asyn
   assert.equal(face.children[0].type, 'img')
   assert.match(face.children[0].attrs.src, /s179\.gif$/)
   assert.match(message.content!, /<face id="179" name="doge" platform="milky">/)
+})
+
+test('uses qface QQNT supplement for newer faces when available', { skip: !qface.get('514') && 'qface without QQNT supplement' }, async () => {
+  const { bot } = createBot()
+  const message = await decodeMessage(bot, groupMessage([
+    { type: 'face', data: { face_id: '514', is_large: false } },
+  ]))
+  const face = message!.elements![0]
+  assert.equal(face.attrs.name, '王者连招')
+  assert.equal(face.children[0].attrs.src, 'https://koishi.js.org/QFace/assets/qq_emoji/514/png/514.png')
 })
 
 test('dispatches face-only message and keeps unknown face id without name', async () => {
