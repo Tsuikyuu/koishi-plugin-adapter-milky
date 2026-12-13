@@ -146,6 +146,35 @@ test('falls back to reply segment content when quoted message cannot be fetched'
   assert.equal(message.quote.elements![0].attrs.name, 'doge')
 })
 
+test('does not fabricate undefined user or seq=0 quote when partial reply lookup fails', async () => {
+  let getMessageCalls = 0
+  const { bot } = createBot({
+    getMessage: async () => {
+      getMessageCalls++
+      throw new Error('cache miss')
+    },
+  })
+
+  // Partial reply with valid message_seq only (e.g. waylay): keeps quote.id, leaves user/timestamp undefined
+  const withSeq = await decodeMessage(bot, groupMessage([
+    { type: 'reply', data: { message_seq: 88 } as any },
+    { type: 'text', data: { text: 'hello' } },
+  ]))
+  assert.equal(getMessageCalls, 1)
+  assert.ok(withSeq?.quote)
+  assert.deepEqual(decodeMessageId(withSeq.quote.id!), { isGroup: true, peerId: 123456, messageSeq: 88 })
+  assert.equal(withSeq.quote.user, undefined)
+  assert.equal(withSeq.quote.timestamp, undefined)
+
+  // Unresolved reply with message_seq=0 and no segments: skips RPC and drops empty quote
+  const unresolved = await decodeMessage(bot, groupMessage([
+    { type: 'reply', data: { message_seq: 0 } as any },
+    { type: 'text', data: { text: 'hello' } },
+  ]))
+  assert.equal(getMessageCalls, 1)
+  assert.equal(unresolved?.quote, undefined)
+})
+
 test('file download url failure does not break message decoding', async () => {
   const { bot, warnings } = createBot({
     getGroupFileDownloadUrl: async () => { throw new Error('expired') },

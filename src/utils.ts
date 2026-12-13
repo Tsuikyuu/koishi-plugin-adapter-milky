@@ -216,33 +216,41 @@ async function decodeQuote<C extends Context = Context>(
   input: MessagePeer,
   reply: IncomingReplySegmentData
 ): Promise<Universal.Message | undefined> {
-  try {
-    const { message } = await bot.internal.getMessage(input.message_scene, input.peer_id, reply.message_seq)
-    const quote = await decodeMessage(bot, message, {}, undefined, { resolveQuote: false })
-    if (quote) return quote
-  } catch (error) {
-    bot.logger.warn(error)
+  const hasValidSeq = typeof reply.message_seq === 'number' && Number.isFinite(reply.message_seq) && reply.message_seq > 0
+  if (hasValidSeq) {
+    try {
+      const { message } = await bot.internal.getMessage(input.message_scene, input.peer_id, reply.message_seq)
+      const quote = await decodeMessage(bot, message, {}, undefined, { resolveQuote: false })
+      if (quote) return quote
+    } catch (error) {
+      bot.logger.warn(error)
+    }
   }
 
-  // 拉取失败（如消息过旧）时，退回使用回复段自带的消息内容
-  const elements = await decodeSegments(bot, input, reply.segments ?? [], {}, { resolveQuote: false })
+  // 拉取失败（如消息过旧）或未命中历史序号时，退回使用回复段自带的消息内容与已知元数据
+  const elements = await decodeSegments(bot, input, Array.isArray(reply.segments) ? reply.segments : [], {}, { resolveQuote: false })
+  if (!hasValidSeq && elements.length === 0) return undefined
+
   const [guildId, channelId] = decodeGuildChannelId(input)
-  const user: Universal.User = {
-    id: String(reply.sender_id),
-    avatar: `https://q.qlogo.cn/headimg_dl?dst_uin=${reply.sender_id}&spec=640`
-  }
-  if (reply.sender_name) user.name = reply.sender_name
-  return {
-    id: encodeMessageIdByScene(input.message_scene, input.peer_id, reply.message_seq),
+  const fallback: Universal.Message = {
+    ...(hasValidSeq ? { id: encodeMessageIdByScene(input.message_scene, input.peer_id, reply.message_seq) } : {}),
     elements,
     content: elements.join(''),
-    timestamp: reply.time * 1000,
+    ...(typeof reply.time === 'number' && Number.isFinite(reply.time) ? { timestamp: reply.time * 1000 } : {}),
     channel: {
       id: channelId,
       type: guildId ? Universal.Channel.Type.TEXT : Universal.Channel.Type.DIRECT
     },
-    user
   }
+  if (typeof reply.sender_id === 'number' && Number.isFinite(reply.sender_id) && reply.sender_id > 0) {
+    const user: Universal.User = {
+      id: String(reply.sender_id),
+      avatar: `https://q.qlogo.cn/headimg_dl?dst_uin=${reply.sender_id}&spec=640`
+    }
+    if (reply.sender_name) user.name = reply.sender_name
+    fallback.user = user
+  }
+  return fallback
 }
 
 export async function decodeMessage<C extends Context = Context>(
