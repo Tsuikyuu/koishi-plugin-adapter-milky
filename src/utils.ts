@@ -1,7 +1,8 @@
-import { Context, Universal, h } from 'koishi'
+import { Context, Dict, Universal, h } from 'koishi'
 import { MilkyBot } from './bot'
-import { Event, FriendEntity, GetLoginInfoOutput, GetUserProfileOutput, GroupEntity, GroupMemberEntity, IncomingMessage } from './generated/schema'
+import { Event, FriendEntity, GetLoginInfoOutput, GetUserProfileOutput, GroupEntity, GroupMemberEntity, IncomingMessage, IncomingReplySegmentData, IncomingSegment } from './generated/schema'
 import { isNonNullable } from 'cosmokit'
+import * as qface from 'qface'
 
 export function decodeGroupChannel(group: GroupEntity): Universal.Channel {
   return {
@@ -78,16 +79,37 @@ export function decodeGuildChannelId(data: { message_scene: 'friend' | 'group' |
   }
 }
 
-export async function decodeMessage<C extends Context = Context>(
-  bot: MilkyBot<C>,
-  input: IncomingMessage,
-  message: Universal.Message = {},
-  payload: Universal.MessageLike = message
-) {
-  const [guildId, channelId] = decodeGuildChannelId(input)
+/**
+ * 将 QQ 系统表情解码为 Satori 标准 `<face>` 元素。
+ * 若 qface 词表收录该 ID，则补充 `name` 与兜底 `<img>` 子元素，便于不识别 `<face>` 的下游降级显示。
+ */
+export function decodeFace(id: string, platform: string, isLarge = false) {
+  // 属性顺序与 adapter-onebot 保持一致：id、name、platform
+  const attrs: Dict = { id }
+  const name = qface.get(id)?.QDes?.replace(/^\//, '')
+  if (name) attrs.name = name
+  attrs.platform = platform
+  if (isLarge) attrs.large = true
+  const url = qface.getUrl(id)
+  return h('face', attrs, url ? [h.image(url)] : [])
+}
 
+export interface DecodeOptions {
+  /** 是否通过 API 拉取并解码引用消息，默认为 `true`；嵌套解码引用消息时置为 `false` 以避免链式递归请求。 */
+  resolveQuote?: boolean
+}
+
+type MessagePeer = Pick<IncomingMessage, 'message_scene' | 'peer_id'>
+
+export async function decodeSegments<C extends Context = Context>(
+  bot: MilkyBot<C>,
+  input: MessagePeer,
+  segments: IncomingSegment[],
+  message: Universal.Message = {},
+  options: DecodeOptions = {}
+) {
   const elements: h[] = []
-  for (const segment of input.segments) {
+  for (const segment of segments) {
     const { type, data } = segment
     switch (type) {
       case 'text': {
@@ -102,22 +124,37 @@ export async function decodeMessage<C extends Context = Context>(
         elements.push(h('at', { type: 'all' }))
       }
         break
+      case 'face': {
+        elements.push(decodeFace(data.face_id, bot.platform, data.is_large))
+      }
+        break
       case 'reply': {
-        message.quote = await bot.internal.getMessage(input.message_scene, input.peer_id, data.message_seq).then(data => {
-          const message = decodeMessage(bot, data.message)
-          if (!message) throw new Error('Message not found.')
-          return message
-        }).catch(error => {
-          bot.logger.warn(error)
-          return undefined
-        })
+        if (options.resolveQuote === false) break
+        message.quote = await decodeQuote(bot, input, data)
       }
         break
       case 'image': {
-        elements.push(h.image(data.temp_url, {
+        const attrs: Dict = {
           width: data.width,
-          height: data.height
-        }))
+          height: data.height,
+          subType: data.sub_type
+        }
+        if (data.summary) attrs.summary = data.summary
+        elements.push(h.image(data.temp_url, attrs))
+      }
+        break
+      case 'market_face': {
+        if (data.url) {
+          elements.push(h.image(data.url, {
+            subType: 'sticker',
+            summary: data.summary,
+            emojiPackageId: data.emoji_package_id,
+            emojiId: data.emoji_id,
+            emojiKey: data.key
+          }))
+        } else if (data.summary) {
+          elements.push(h.text(data.summary))
+        }
       }
         break
       case 'record': {
@@ -135,15 +172,19 @@ export async function decodeMessage<C extends Context = Context>(
       }
         break
       case 'file': {
-        let src: string
-        if (data.file_hash) {
-          src = (await bot.internal.getPrivateFileDownloadUrl(input.peer_id, data.file_id, data.file_hash)).download_url
-        } else {
-          src = (await bot.internal.getGroupFileDownloadUrl(input.peer_id, data.file_id)).download_url
+        let src: string | undefined
+        try {
+          if (data.file_hash) {
+            src = (await bot.internal.getPrivateFileDownloadUrl(input.peer_id, data.file_id, data.file_hash)).download_url
+          } else {
+            src = (await bot.internal.getGroupFileDownloadUrl(input.peer_id, data.file_id)).download_url
+          }
+        } catch (error) {
+          // 文件过期或已删除时不应导致整条消息（及所在的历史消息批次）解码失败
+          bot.logger.warn(error)
         }
-        elements.push(h.file(src, {
-          title: data.file_name
-        }))
+        const attrs: Dict = { title: data.file_name, size: data.file_size }
+        elements.push(src ? h.file(src, attrs) : h('file', attrs))
       }
         break
       case 'light_app': {
@@ -167,7 +208,53 @@ export async function decodeMessage<C extends Context = Context>(
         break
     }
   }
+  return elements
+}
 
+async function decodeQuote<C extends Context = Context>(
+  bot: MilkyBot<C>,
+  input: MessagePeer,
+  reply: IncomingReplySegmentData
+): Promise<Universal.Message | undefined> {
+  try {
+    const { message } = await bot.internal.getMessage(input.message_scene, input.peer_id, reply.message_seq)
+    const quote = await decodeMessage(bot, message, {}, undefined, { resolveQuote: false })
+    if (quote) return quote
+  } catch (error) {
+    bot.logger.warn(error)
+  }
+
+  // 拉取失败（如消息过旧）时，退回使用回复段自带的消息内容
+  const elements = await decodeSegments(bot, input, reply.segments ?? [], {}, { resolveQuote: false })
+  const [guildId, channelId] = decodeGuildChannelId(input)
+  const user: Universal.User = {
+    id: String(reply.sender_id),
+    avatar: `https://q.qlogo.cn/headimg_dl?dst_uin=${reply.sender_id}&spec=640`
+  }
+  if (reply.sender_name) user.name = reply.sender_name
+  return {
+    id: encodeMessageIdByScene(input.message_scene, input.peer_id, reply.message_seq),
+    elements,
+    content: elements.join(''),
+    timestamp: reply.time * 1000,
+    channel: {
+      id: channelId,
+      type: guildId ? Universal.Channel.Type.TEXT : Universal.Channel.Type.DIRECT
+    },
+    user
+  }
+}
+
+export async function decodeMessage<C extends Context = Context>(
+  bot: MilkyBot<C>,
+  input: IncomingMessage,
+  message: Universal.Message = {},
+  payload: Universal.MessageLike = message,
+  options: DecodeOptions = {}
+) {
+  const [guildId, channelId] = decodeGuildChannelId(input)
+
+  const elements = await decodeSegments(bot, input, input.segments, message, options)
   if (elements.length === 0) return
 
   message.elements = elements
