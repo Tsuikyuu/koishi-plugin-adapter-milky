@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { h } from 'koishi'
-import { decodeMessage, decodeMessageId } from '../src/utils'
+import { adaptSession, decodeMessage, decodeMessageId, decodeSegments } from '../src/utils'
+import { MilkyBot } from '../src/bot'
 import { MilkyMessageEncoder } from '../src/message'
 import type { IncomingMessage, IncomingSegment, OutgoingSegment } from '../src/generated/schema'
 
@@ -216,4 +217,167 @@ test('encodes image sub_type and summary', async () => {
   assert.deepEqual(await encode([h.image('https://x/a.png')]), [
     { type: 'image', data: { uri: 'https://x/a.png', sub_type: 'normal' } },
   ])
+})
+
+test('decodes forward segment with and without preview and survives toString/h.parse roundtrip', async () => {
+  const { bot } = createBot()
+  const previewLines = [
+    '张三: 你好, 今天开黑吗?',
+    '李四: "来!" <tag attr="1"/> &amp; &quot;',
+    '王五: 第一行\n第二行',
+  ]
+
+  const elements = await decodeSegments(
+    bot,
+    { message_scene: 'group', peer_id: 123456 },
+    [
+      {
+        type: 'forward',
+        data: {
+          forward_id: 'v1:2:u_group:100:100',
+          title: '群聊的聊天记录',
+          preview: previewLines,
+          summary: '查看3条转发消息',
+        },
+      },
+      {
+        type: 'forward',
+        data: {
+          forward_id: 'fwd-empty',
+          title: '空预览记录',
+          preview: [],
+          summary: '查看1条转发消息',
+        },
+      },
+      {
+        type: 'forward',
+        data: {
+          forward_id: 'fwd-omitted',
+          title: '无预览字段',
+          summary: '查看1条转发消息',
+        } as any,
+      },
+    ]
+  )
+
+  assert.equal(elements.length, 3)
+
+  const [withPreview, withEmptyPreview, withoutPreview] = elements
+  assert.equal(withPreview.type, 'milky:forward')
+  assert.equal(withPreview.children.length, 0)
+  assert.equal(withPreview.attrs.forwardId, 'v1:2:u_group:100:100')
+  assert.equal(withPreview.attrs.title, '群聊的聊天记录')
+  assert.equal(withPreview.attrs.summary, '查看3条转发消息')
+  assert.equal(typeof withPreview.attrs.preview, 'string')
+  assert.deepEqual(JSON.parse(withPreview.attrs.preview), previewLines)
+
+  assert.equal(withEmptyPreview.attrs.forwardId, 'fwd-empty')
+  assert.equal(withEmptyPreview.attrs.preview, undefined)
+  assert.equal('preview' in withEmptyPreview.attrs, false)
+
+  assert.equal(withoutPreview.attrs.forwardId, 'fwd-omitted')
+  assert.equal(withoutPreview.attrs.preview, undefined)
+  assert.equal('preview' in withoutPreview.attrs, false)
+
+  // Verify XML serialization (`elements.join('')`) and `h.parse` round-trip
+  const serialized = elements.join('')
+  assert.doesNotMatch(serialized, /\[object Object\]/)
+  const reparsed = h.parse(serialized)
+  assert.equal(reparsed.length, 3)
+
+  assert.equal(reparsed[0].type, 'milky:forward')
+  assert.equal(reparsed[0].children.length, 0)
+  assert.equal(reparsed[0].attrs.forwardId, 'v1:2:u_group:100:100')
+  assert.equal(reparsed[0].attrs.title, '群聊的聊天记录')
+  assert.equal(reparsed[0].attrs.summary, '查看3条转发消息')
+  assert.deepEqual(JSON.parse(reparsed[0].attrs.preview), previewLines)
+
+  assert.equal(reparsed[1].attrs.forwardId, 'fwd-empty')
+  assert.equal(reparsed[1].attrs.preview, undefined)
+
+  assert.equal(reparsed[2].attrs.forwardId, 'fwd-omitted')
+  assert.equal(reparsed[2].attrs.preview, undefined)
+
+  // Visiting milky:forward in encoder must not leak preview text
+  assert.deepEqual(await encode([withPreview]), [])
+})
+
+test('preserves forward preview identically across live events, getMessageList history, and decodeQuote paths', async () => {
+  const previewLines = ['甲: 截图发群里了, 速看', '乙: [图片]']
+  const forwardSegment: IncomingSegment = {
+    type: 'forward',
+    data: {
+      forward_id: 'v1:2:123456:88:88',
+      title: '群聊的聊天记录',
+      preview: previewLines,
+      summary: '查看2条转发消息',
+    },
+  }
+
+  let failGetMessage = false
+  const { bot } = createBot({
+    getHistoryMessages: async () => ({
+      messages: [groupMessage([forwardSegment], 88)],
+      next_message_seq: undefined,
+    }),
+    getMessage: async (_scene: string, _peer: number, seq: number) => {
+      if (failGetMessage) throw new Error('message too old')
+      return { message: groupMessage([forwardSegment], seq) }
+    },
+  })
+  bot.session = () => ({
+    event: {},
+    setInternal() {},
+  })
+
+  // 1. Live message_receive event path
+  const liveSession = await adaptSession(bot, {
+    event_type: 'message_receive',
+    time: 1700000000,
+    self_id: 10000,
+    data: groupMessage([forwardSegment], 88),
+  })
+  assert.ok(liveSession)
+  const liveMsg = liveSession.event.message!
+  assert.equal(liveMsg.elements![0].type, 'milky:forward')
+  assert.deepEqual(JSON.parse(liveMsg.elements![0].attrs.preview), previewLines)
+  assert.deepEqual(JSON.parse(h.parse(liveMsg.content!)[0].attrs.preview), previewLines)
+
+  // 2. getMessageList history pull path
+  const historyList = await MilkyBot.prototype.getMessageList.call(bot, '123456')
+  assert.equal(historyList.data.length, 1)
+  const historyMsg = historyList.data[0]
+  assert.deepEqual(historyMsg.elements![0].attrs, liveMsg.elements![0].attrs)
+  assert.equal(historyMsg.content, liveMsg.content)
+  assert.deepEqual(JSON.parse(h.parse(historyMsg.content!)[0].attrs.preview), previewLines)
+
+  // 3a. decodeQuote via getMessage RPC lookup
+  const quotedViaRpc = await decodeMessage(bot, groupMessage([
+    { type: 'reply', data: { message_seq: 88, sender_id: 10001, time: 1700000000, segments: [] } },
+    { type: 'text', data: { text: '看这条转发' } },
+  ], 89))
+  assert.ok(quotedViaRpc?.quote)
+  assert.deepEqual(quotedViaRpc.quote.elements![0].attrs, liveMsg.elements![0].attrs)
+  assert.equal(quotedViaRpc.quote.content, liveMsg.content)
+  assert.deepEqual(JSON.parse(h.parse(quotedViaRpc.quote.content!)[0].attrs.preview), previewLines)
+
+  // 3b. decodeQuote fallback via reply.segments when getMessage fails
+  failGetMessage = true
+  const quotedViaFallback = await decodeMessage(bot, groupMessage([
+    {
+      type: 'reply',
+      data: {
+        message_seq: 88,
+        sender_id: 10001,
+        sender_name: 'alice',
+        time: 1700000000,
+        segments: [forwardSegment],
+      },
+    },
+    { type: 'text', data: { text: '引用回退' } },
+  ], 90))
+  assert.ok(quotedViaFallback?.quote)
+  assert.deepEqual(quotedViaFallback.quote.elements![0].attrs, liveMsg.elements![0].attrs)
+  assert.equal(quotedViaFallback.quote.content, liveMsg.content)
+  assert.deepEqual(JSON.parse(h.parse(quotedViaFallback.quote.content!)[0].attrs.preview), previewLines)
 })

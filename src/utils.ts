@@ -197,10 +197,14 @@ export async function decodeSegments<C extends Context = Context>(
       }
         break
       case 'forward': {
+        const preview = Array.isArray(data.preview)
+          ? data.preview.filter((item): item is string => typeof item === 'string')
+          : []
         elements.push(
           h('milky:forward', {
             forwardId: data.forward_id,
             title: data.title,
+            preview: preview.length > 0 ? JSON.stringify(preview) : undefined,
             summary: data.summary
           })
         )
